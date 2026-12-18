@@ -36,6 +36,22 @@ export async function GET(request: NextRequest, context: { params: Promise<{ pat
     return NextResponse.json({ error: "DATA_SERVICE_URL not configured" }, { status: 500 });
   }
 
+  // Server-only secret — must match data_service ANALYTICS_API_KEY (or SERVICE_AUTH_TOKEN).
+  const analyticsKey =
+    process.env.ANALYTICS_API_KEY?.trim() ||
+    process.env.SERVICE_AUTH_TOKEN?.trim() ||
+    "";
+  if (!analyticsKey) {
+    return NextResponse.json(
+      {
+        error: "ANALYTICS_API_KEY not configured",
+        detail:
+          "Set ANALYTICS_API_KEY (same value as data_service) on this app. Do not use NEXT_PUBLIC_*.",
+      },
+      { status: 500 },
+    );
+  }
+
   const segments = (await context.params).path;
   const path = segments.join("/");
   const search = request.nextUrl.search;
@@ -46,7 +62,10 @@ export async function GET(request: NextRequest, context: { params: Promise<{ pat
   let upstream: Response;
   try {
     upstream = await fetch(url, {
-      headers: { Accept: accept },
+      headers: {
+        Accept: accept,
+        "X-Analytics-Key": analyticsKey,
+      },
       cache: "no-store",
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
@@ -73,6 +92,18 @@ export async function GET(request: NextRequest, context: { params: Promise<{ pat
 
   const text = await upstream.text();
   const contentType = upstream.headers.get("content-type") ?? "application/json";
+
+  // Upstream 401 = wrong/missing service key (session was already verified above).
+  if (upstream.status === 401) {
+    return NextResponse.json(
+      {
+        error: "Analytics upstream unauthorized",
+        detail:
+          "data_service rejected ANALYTICS_API_KEY. Ensure this app and data_service use the same secret, then restart both.",
+      },
+      { status: 502 },
+    );
+  }
 
   // Gateways often return 502/503 with an HTML page — don't forward HTML to the client.
   if (!upstream.ok && responseLooksLikeHtml(upstream.headers.get("content-type"), text)) {
